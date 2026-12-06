@@ -37,6 +37,8 @@ class EvaluationConfig:  # pylint: disable=too-few-public-methods
 
     DEPLOYMENT_NAME_PARAM = "deployment_name"
     POLLING_INTERVAL_SECONDS = 5
+    # Evaluation run statuses after which a run no longer changes.
+    TERMINAL_RUN_STATUSES = ("completed", "failed", "canceled")
     USER_AGENT = "ai-agent-evals/v3-beta (+https://github.com/microsoft/ai-agent-evals)"
 
 
@@ -533,12 +535,12 @@ def wait_for_evaluation_runs(openai_client, eval_object, agent_eval_runs: dict):
     while True:
         all_completed = True
         for agent_id, eval_run in agent_eval_runs.items():
-            if eval_run.status not in ["completed", "failed"]:
+            if eval_run.status not in EvaluationConfig.TERMINAL_RUN_STATUSES:
                 eval_run = openai_client.evals.runs.retrieve(
                     run_id=eval_run.id, eval_id=eval_object.id
                 )
                 agent_eval_runs[agent_id] = eval_run
-                if eval_run.status not in ["completed", "failed"]:
+                if eval_run.status not in EvaluationConfig.TERMINAL_RUN_STATUSES:
                     all_completed = False
 
         if all_completed:
@@ -585,6 +587,7 @@ def generate_comparison_insight(
     while compare_insight.state not in [
         OperationState.SUCCEEDED,
         OperationState.FAILED,
+        OperationState.CANCELED,
     ]:
         compare_insight = project_client.beta.insights.get(
             insight_id=compare_insight.insight_id
